@@ -37,12 +37,19 @@ The project is built in four stages, and each stage is verified before the next 
 
 ## Get the APK
 
-- **Release:** open the [Releases](../../releases) page and download the latest `v*-stage1`
-  APK directly on your phone, or
-- **Artifacts:** every push to `main` uploads `hsr-relic-scanner-debug-apk` on the workflow run.
+**Stage 1 build (debug-signed):**
+[download `hsr-relic-scanner-v0.1.0-stage1.apk`](https://github.com/chase0023/hsr-relic-scanner/releases/download/v0.1.0-stage1/hsr-relic-scanner-v0.1.0-stage1.apk)
+(9.6 MB, `minSdk 26`, Android 8.0+).
 
-The APK is debug-signed. Android may ask you to allow installing apps from your browser or
-file manager the first time.
+Open the link on your phone, download the APK, and open it. Android will ask you to allow
+installing apps from your browser or file manager the first time.
+
+- **Releases:** every version tag gets an APK on the [Releases](../../releases) page.
+- **CI:** the workflow in `.github/workflows/android.yml` runs unit tests, builds the debug APK
+  on every push, and publishes the release APK on `v*` tags. It needs a GitHub token with the
+  `workflow` scope to be pushed.
+- **Local build:** `gradlew.bat assembleDebug` puts the APK at
+  `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Project layout
 
