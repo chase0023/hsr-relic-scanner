@@ -54,7 +54,9 @@ class ScanEngine(context: Context) {
         val selector = FrameSelector()
         val captures = ArrayList<CaptureRecord>()
         val rotation = normalizeRotation(info.rotationDegrees)
-        val sampleIntervalUs = 110_000L
+        // Four samples a second is not enough for fast tapping: a quick tap-and-hold can be
+        // as short as a quarter second, which left most relics with too few still samples.
+        val sampleIntervalUs = 50_000L
         var lastSampledPts = Long.MIN_VALUE
         var lastProgressAt = 0L
         var decodedFrames = 0
@@ -233,9 +235,12 @@ class ScanEngine(context: Context) {
     }
 
     companion object {
-        const val PANEL_PATCH_W = 64
-        const val PANEL_PATCH_H = 96
-        const val GRID_PATCH_W = 96
-        const val GRID_PATCH_H = 64
+        // Higher-resolution analysis patches: fine enough that a selection outline or a
+        // single changed digit in the panel moves several sampled pixels, which the
+        // re-tap vs. new-relic checks rely on.
+        const val PANEL_PATCH_W = 160
+        const val PANEL_PATCH_H = 240
+        const val GRID_PATCH_W = 240
+        const val GRID_PATCH_H = 144
     }
 }

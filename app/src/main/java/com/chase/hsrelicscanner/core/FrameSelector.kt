@@ -9,35 +9,44 @@ data class FrameSample(
 )
 
 data class SelectorConfig(
-    /** Number of consecutive low-motion frame pairs required before a run counts as stable. */
-    val stablePairsRequired: Int = 4,
+    /**
+     * Number of consecutive low-motion frame pairs required before a run counts as stable.
+     * Two pairs mean three still samples in a row: about 0.1-0.2 s of video, short enough
+     * for quick tapping between relics.
+     */
+    val stablePairsRequired: Int = 2,
     /** Consecutive-frame panel MAD at or below which the panel counts as still. */
-    val panelStableMad: Double = 1.8,
+    val panelStableMad: Double = 2.2,
     /** Consecutive-frame grid MAD at or below which the grid counts as still. */
-    val gridStableMad: Double = 2.0,
+    val gridStableMad: Double = 2.2,
     /** Maximum drift from a run's reference panel before it is treated as a different panel. */
-    val panelSameMaxMad: Double = 3.5,
+    val panelSameMaxMad: Double = 8.0,
     /** Changed-pixel fraction above which a grid change is treated as scrolling / a large shift. */
     val scrollGridDiffFraction: Double = 0.08,
     /** Smallest changed-pixel fraction that is treated as a selection change inside the grid. */
-    val selectionGridDiffFraction: Double = 0.0012,
-    /** Per-pixel luminance delta used when counting changed pixels. */
+    val selectionGridDiffFraction: Double = 0.0006,
+    /** Per-pixel luminance delta used when counting changed grid pixels. */
     val changedPixelDelta: Int = 24,
     /**
-     * Maximum mean absolute luminance difference between two panel patches for them to
-     * be treated as the same relic details (re-tap detection).
-     *
-     * Measured on a noisy 640x360 H.264 clip: the same panel held twice differed by
-     * MAD 2.1, while two different panels differed by 41. The gap is wide; the value
-     * leaves headroom for 1080p recordings without merging visibly different panels.
+     * Per-pixel luminance delta used when counting changed panel pixels. A re-tap shows
+     * exactly the same text, so even a few pixels changing by more than this means the
+     * panel is showing different content (e.g. another relic with the same set and slot
+     * but different substat values), which a plain MAD would dilute below notice.
      */
-    val panelRevisitMaxMad: Double = 6.0,
+    val panelChangedPixelDelta: Int = 20,
+    /** Maximum panel MAD for two panels to be treated as the same relic details (re-tap). */
+    val panelRevisitMaxMad: Double = 4.0,
+    /**
+     * Maximum fraction of panel pixels that may change by more than [panelChangedPixelDelta]
+     * for the panel to still count as the same content. Kept very small because a static
+     * screen recording only changes at the pixels where UI content actually changed.
+     */
+    val panelRevisitMaxChangedFraction: Double = 0.0005,
     /**
      * A grid only counts as "the same selection" when at most this fraction of its pixels
-     * changed by more than [changedPixelDelta]. Kept equal to the selection-change
-     * threshold so a grid that split a run can never later match it as a duplicate.
+     * changed by more than [changedPixelDelta].
      */
-    val gridRevisitMaxChangedFraction: Double = 0.0012,
+    val gridRevisitMaxChangedFraction: Double = 0.0004,
     /** A new best frame must beat the previous best by this much sharpness. */
     val sharpnessEpsilon: Double = 0.01,
 )
@@ -124,6 +133,12 @@ class FrameSelector(private val config: SelectorConfig = SelectorConfig()) {
 
     val acceptedCount: Int get() = accepted.size
 
+    /** True when two panel patches show different content (another relic, or a changed stat). */
+    private fun panelDiffers(a: GrayPatch, b: GrayPatch): Boolean =
+        meanAbsoluteDifference(a, b) > config.panelSameMaxMad ||
+            changedFraction(a, b, config.panelChangedPixelDelta) >
+            config.panelRevisitMaxChangedFraction
+
     fun add(sample: FrameSample): StepResult {
         val prev = previous
         previous = sample
@@ -134,62 +149,58 @@ class FrameSelector(private val config: SelectorConfig = SelectorConfig()) {
 
         val events = ArrayList<FinalizedRun>(1)
         val run = activeRun
+
+        // Scrolling shows up as a large grid shift between consecutive samples while the
+        // detail panel stays on screen. Mark the view that settles after it as quiet so
+        // the unchanged panel is not emitted again. This is checked even when no run is
+        // open, because a scroll can start while the selector is still waiting for
+        // stability.
         val pairPanelMad = meanAbsoluteDifference(prev.panel, sample.panel)
         val pairGridMad = meanAbsoluteDifference(prev.grid, sample.grid)
+        val gridScrolledNow = changedFraction(prev.grid, sample.grid, config.changedPixelDelta) >
+            config.scrollGridDiffFraction
+        if (gridScrolledNow && !panelDiffers(prev.panel, sample.panel)) {
+            pendingQuiet = true
+            quietPanelRef = sample.panel.copy()
+        }
+
         val pairStable = pairPanelMad <= config.panelStableMad &&
             pairGridMad <= config.gridStableMad
 
         if (run != null) {
+            if (panelDiffers(sample.panel, run.panelRef)) {
+                // The panel content changed (new relic, or a slow transition getting close
+                // to its end). Close the run and wait for the new panel to settle.
+                activeRun = null
+                finalize(run, events)
+                stablePairs = 0
+                return StepResult(null, events)
+            }
+
+            val gridVsRef = changedFraction(
+                sample.grid,
+                run.gridRef,
+                config.changedPixelDelta,
+            )
+            if (gridVsRef > config.scrollGridDiffFraction) {
+                // A scroll started: close the current run and skip the settled scroll view.
+                activeRun = null
+                finalize(run, events)
+                stablePairs = 0
+                pendingQuiet = true
+                quietPanelRef = run.panelRef.copy()
+                return StepResult(null, events)
+            }
             if (!pairStable) {
                 // Motion started: close the run using the best frame captured before this sample.
                 activeRun = null
                 finalize(run, events)
                 stablePairs = 0
-
-                val panelStillSame = meanAbsoluteDifference(sample.panel, run.panelRef) <=
-                    config.panelSameMaxMad
-                val gridMovedFar = changedFraction(
-                    sample.grid,
-                    run.gridRef,
-                    config.changedPixelDelta,
-                ) > config.scrollGridDiffFraction
-                if (panelStillSame && gridMovedFar) {
-                    pendingQuiet = true
-                    quietPanelRef = run.panelRef
-                } else if (!panelStillSame) {
-                    pendingQuiet = false
-                    quietPanelRef = null
-                }
                 return StepResult(null, events)
             }
-
-            val panelDrift = meanAbsoluteDifference(sample.panel, run.panelRef)
-            if (panelDrift > config.panelSameMaxMad) {
-                // A slow cross-fade slipped under the pairwise threshold.
-                activeRun = null
-                finalize(run, events)
-                stablePairs = 0
-                pendingQuiet = false
-                quietPanelRef = null
-                return StepResult(null, events)
-            }
-
-            val gridChangedVsRef = changedFraction(
-                sample.grid,
-                run.gridRef,
-                config.changedPixelDelta,
-            )
-            if (gridChangedVsRef > config.scrollGridDiffFraction) {
-                // Slow or freshly started scroll: close the current run and do not emit the settled view.
-                activeRun = null
-                finalize(run, events)
-                stablePairs = 0
-                pendingQuiet = true
-                quietPanelRef = run.panelRef
-                return StepResult(null, events)
-            }
-            if (gridChangedVsRef > config.selectionGridDiffFraction) {
-                // The selection border moved while the panel stayed the same (e.g. two identical relics).
+            if (gridVsRef > config.selectionGridDiffFraction) {
+                // The selection border moved while the panel stayed the same (e.g. two relics
+                // with identical stats). No scroll happened, so the next settled view is a relic.
                 activeRun = null
                 finalize(run, events)
                 stablePairs = 0
@@ -209,15 +220,7 @@ class FrameSelector(private val config: SelectorConfig = SelectorConfig()) {
 
         if (!pairStable) {
             stablePairs = 0
-            val quietRef = quietPanelRef
-            if (pendingQuiet && quietRef != null &&
-                meanAbsoluteDifference(sample.panel, quietRef) > config.panelSameMaxMad
-            ) {
-                // The panel did change after all, so the next settled view is capturable.
-                pendingQuiet = false
-                quietPanelRef = null
-            }
-            return StepResult(null, events)
+            return StepResult(null, emptyList())
         }
 
         stablePairs++
@@ -225,13 +228,10 @@ class FrameSelector(private val config: SelectorConfig = SelectorConfig()) {
             return StepResult(null, emptyList())
         }
 
-        var capturable = !pendingQuiet
+        // The view that settles right after a scroll is skipped, unless its panel differs
+        // from the panel that was on screen during the scroll (the user tapped a relic).
         val quietRef = quietPanelRef
-        if (pendingQuiet && quietRef != null &&
-            meanAbsoluteDifference(sample.panel, quietRef) > config.panelSameMaxMad
-        ) {
-            capturable = true
-        }
+        val capturable = !(pendingQuiet && quietRef != null && !panelDiffers(sample.panel, quietRef))
         pendingQuiet = false
         quietPanelRef = null
         stablePairs = 0
@@ -278,11 +278,19 @@ class FrameSelector(private val config: SelectorConfig = SelectorConfig()) {
             return
         }
 
-        // A re-tap shows the same relic details on the same selected grid tile. Both have
-        // to match: identical stats on a *different* tile fail the grid check and stay
-        // separate, and a different relic on the same tile fails the panel check.
+        // A re-tap shows the same relic details on the same selected grid tile. All three
+        // have to match: a different relic on the same tile fails the panel checks, and
+        // identical stats on a different tile fail the grid check. The changed-pixel test
+        // on the panel is what keeps look-alike relics (same set and slot, only a few
+        // glyphs of substat text different) from being mistaken for a re-tap when the
+        // selection border in the grid is too thin to register.
         val duplicate = accepted.firstOrNull { previous ->
             meanAbsoluteDifference(run.best.panel, previous.panel) <= config.panelRevisitMaxMad &&
+                changedFraction(
+                    run.best.panel,
+                    previous.panel,
+                    config.panelChangedPixelDelta,
+                ) <= config.panelRevisitMaxChangedFraction &&
                 changedFraction(
                     run.best.grid,
                     previous.grid,

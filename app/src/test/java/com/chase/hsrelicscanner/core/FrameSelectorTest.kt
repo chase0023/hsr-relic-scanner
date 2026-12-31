@@ -152,13 +152,25 @@ class FrameSelectorTest {
         assertTrue(captured.all { it.sharpness >= 80.0 })
     }
 
+    private fun flipBlock(p: GrayPatch, x0: Int, y0: Int, w: Int, h: Int): GrayPatch {
+        val data = p.pixels.copyOf()
+        for (y in y0 until y0 + h) {
+            for (x in x0 until x0 + w) {
+                val i = y * p.width + x
+                val v = data[i].toInt() and 0xFF
+                data[i] = (if (v < 128) 255 else 0).toByte()
+            }
+        }
+        return GrayPatch(p.width, p.height, data)
+    }
+
     @Test
     fun choosesSharpestFrameInsideStableRun() {
         val h = Harness()
         val a = panel(11)
         val g = grid(0, 0)
-        // The first four sharpness values are the frames used to establish stability. The run
-        // opens on the fifth sample; from there the sharpest frame wins.
+        // Two stable pairs (three still samples) open the run on the third sample; from
+        // there the sharpest frame wins.
         val sharpness = listOf(70.0, 110.0, 145.5, 90.0, 100.0, 150.0, 120.0, 130.0)
         sharpness.forEach { h.feed(a, g, sharpness = it) }
         h.flush()
@@ -166,7 +178,81 @@ class FrameSelectorTest {
         val captured = h.finalized.single { it.outcome == RunOutcome.CAPTURED }
         assertEquals(150.0, captured.sharpness, 0.0001)
         assertEquals(150.0, captured.candidate?.sharpness ?: 0.0, 0.0001)
-        assertTrue(captured.framesInRun >= 4)
+        assertEquals(6, captured.framesInRun)
+    }
+
+    @Test
+    fun shortHoldsOfThreeStillSamplesAreCaptured() {
+        val h = Harness()
+        val a = panel(81)
+        val b = panel(82)
+        val g = grid(1, 1)
+
+        h.feed(a, g, frames = 4) // a quick hold
+        transition(h, a, b, g, g)
+        h.feed(b, g, frames = 3) // only three still samples for the second relic
+        h.flush()
+
+        val outcomes = h.finalized.map { it.outcome }
+        assertEquals(listOf(RunOutcome.CAPTURED, RunOutcome.CAPTURED), outcomes)
+    }
+
+    @Test
+    fun lookAlikeRelicWithUnmovedSelectionBorderIsNotADuplicate() {
+        val h = Harness()
+        val a = panel(91)
+        // Same set, slot and art; only a few pixels of stat text differ. Selection border
+        // stays on the same tile (worst case for grid-based detection).
+        val b = flipBlock(a, 20, 30, 8, 5)
+        val g = grid(2, 2)
+
+        h.feed(a, g, frames = 6)
+        h.feed(b, g, frames = 6)
+        h.flush()
+
+        val outcomes = h.finalized.map { it.outcome }
+        assertEquals(listOf(RunOutcome.CAPTURED, RunOutcome.CAPTURED), outcomes)
+        assertEquals(2, h.selector.acceptedCount)
+    }
+
+    @Test
+    fun scrollStartingBeforeAnyStableRunIsSkipped() {
+        val h = Harness()
+        val a = panel(101)
+        val g0 = grid(0, 0, scroll = 0)
+        val g1 = grid(0, 0, scroll = 2)
+        val g2 = grid(0, 0, scroll = 3)
+
+        h.feed(a, g0)
+        h.feed(a, g1) // big grid shift with the same panel still on screen
+        h.feed(a, g1)
+        h.feed(a, g2)
+        h.feed(a, g2, frames = 8) // settled after the scroll
+        h.flush()
+
+        val outcomes = h.finalized.map { it.outcome }
+        assertEquals(listOf(RunOutcome.SKIPPED_SCROLL), outcomes)
+        assertEquals(0, h.selector.acceptedCount)
+    }
+
+    @Test
+    fun afterScrollALookAlikeRelicOnAnotherTileIsCaptured() {
+        val h = Harness()
+        val a = panel(111)
+        val b = flipBlock(a, 20, 30, 8, 5)
+        val g0 = grid(0, 0, scroll = 0)
+        val gEnd = grid(0, 0, scroll = 4)
+        val gTap = grid(3, 2, scroll = 4)
+
+        h.feed(a, g0)
+        h.feed(a, gEnd)
+        h.feed(a, gEnd, frames = 8) // settles after scroll, skipped
+        h.feed(b, gTap, frames = 6) // then the user taps a look-alike relic
+        h.flush()
+
+        val outcomes = h.finalized.map { it.outcome }
+        assertEquals(listOf(RunOutcome.SKIPPED_SCROLL, RunOutcome.CAPTURED), outcomes)
+        assertEquals(1, h.selector.acceptedCount)
     }
 
     @Test

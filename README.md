@@ -17,28 +17,32 @@ The project is built in four stages, and each stage is verified before the next 
 - Picks a video with the system file picker (no storage permission needed).
 - Decodes it frame by frame with `MediaCodec` (`YUV_420_888`, luma plane only for analysis).
   Only the chosen frames are converted to `Bitmap` and written to the app cache.
-- Samples about every 110 ms of video. A relic is captured only after the detail panel **and**
-  the inventory grid have both been still for several consecutive samples (about 0.5 s).
+- Samples about every 50–65 ms of video. A relic is captured only after the detail panel
+  **and** the inventory grid have both been still for three consecutive samples (about
+  0.1–0.2 s), so quick tap-throughs are still picked up.
 - Every frame in a stable run is scored for sharpness (Laplacian variance on the panel); the
   sharpest one becomes the capture.
 - Skips cross-fades and motion into a new panel, skips runs that settle after a grid scroll,
-  and reports a re-tap of the same relic (same panel in the same grid position) as a duplicate.
-- Keeps a grid move with an unchanged panel as a new capture, so adjacent relics with
-  identical stats are not merged.
+  and reports a re-tap of the same relic (same panel text and same selected grid tile) as a
+  duplicate. Re-tap detection compares actual changed pixels, not just average brightness,
+  so two look-alike relics (same set and slot, a few digits different) stay separate.
+- Keeps a grid selection move with an unchanged panel as a new capture, so adjacent relics
+  with identical stats are not merged.
 - Writes `relic_NNN_panel.jpg` (detail panel crop) and `relic_NNN_full.jpg` for each kept relic,
   replacing the previous scan's cache on every new scan.
 
 ## Recording guide
 
 - Record in **landscape**.
-- In the relic inventory, tap a relic, hold still for about half a second, then tap the next one.
+- In the relic inventory, tap a relic, pause briefly (a quarter second is enough), then tap
+  the next one. You can tap through steadily; you do not need to hold each relic for a long time.
 - Scrolling is fine; the view that settles right after a scroll is skipped on purpose. Tap a
   relic afterwards when you want it captured.
 
 ## Get the APK
 
-**Stage 1 build (debug-signed):**
-[download `hsr-relic-scanner-v0.1.0-stage1.apk`](https://github.com/chase0023/hsr-relic-scanner/releases/download/v0.1.0-stage1/hsr-relic-scanner-v0.1.0-stage1.apk)
+**Stage 1 build (debug-signed, v0.1.1):**
+[download `hsr-relic-scanner-v0.1.1-stage1.apk`](https://github.com/chase0023/hsr-relic-scanner/releases/download/v0.1.1-stage1/hsr-relic-scanner-v0.1.1-stage1.apk)
 (9.6 MB, `minSdk 26`, Android 8.0+).
 
 Open the link on your phone, download the APK, and open it. Android will ask you to allow
